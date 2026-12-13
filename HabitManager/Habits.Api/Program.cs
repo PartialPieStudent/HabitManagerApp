@@ -37,6 +37,20 @@ else
     builder.Services.AddScoped<IHabitRepository, EfHabitRepository>();
 }
 
+
+// ---------- CORS: Ļauj timeklā vietnei (Habits.Web) isaukt API ----------
+const string WebAppCorsPolicy = "WebApp";
+
+var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
+                     ?? Array.Empty<string>();
+
+builder.Services.AddCors(options =>
+    options.AddPolicy(WebAppCorsPolicy, policy => policy
+        .WithOrigins(allowedOrigins)   // piekļuve pie API tikai no mūsu web aplikācijas (Habits.Web)
+        .AllowAnyHeader()              // vajadzīgs pie X-User-Id un Content-Type
+        .AllowAnyMethod()));           // GET, POST, PUT, DELETE
+
+
 //Aplikācijas slānis: viena servisa instance pret katru HTTP pieprasījumam.
 builder.Services.AddScoped<HabitService>();
 
@@ -49,6 +63,7 @@ if (!useInMemoryStorage)
 }
 
 app.UseExceptionHandler();
+app.UseCors(WebAppCorsPolicy);
 
 if (app.Environment.IsDevelopment())
 {

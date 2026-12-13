@@ -8,6 +8,7 @@ Ieradumu uzskaites lietotne, kas tiek veidota pakāpeniski kursa laikā.
 | 2 | .NET MAUI lietotne, kas strādā bez servera un glabā datus lokālā JSON failā |
 | 3 | REST API (aplikācijas un infrastruktūras slānis, datu glabāšana atmiņā); lietotne tagad strādā caur API |
 | 4 | SQL Server datubāze (EF Core): API dati saglabājas arī pēc servera pārstartēšanas |
+| 5 | Tīmekļa lietotne (Blazor WebAssembly), kas strādā caur to pašu API kā mobilā lietotne |
 
 ## Risinājuma struktūra
 
@@ -15,16 +16,20 @@ Ieradumu uzskaites lietotne, kas tiek veidota pakāpeniski kursa laikā.
 HabitManager.sln
 src/
   Habits.Domain/          entītijas, biznesa noteikumi, testa datu ģenerators
-  Habits.Shared/          DTO + API galveņu nosaukumi (kopīgi API un lietotnei)
+  Habits.Shared/          DTO + API galveņu nosaukumi (kopīgi API, mobilajai un tīmekļa lietotnei)
   Habits.Application/     lietojuma gadījumi (HabitService) + datu glabāšanas abstrakcija (IHabitRepository)
   Habits.Infrastructure/  datu piekļuve: EfHabitRepository (SQL Server, EF Core) un InMemoryHabitRepository
   Habits.Api/             ASP.NET Core Web API ar "plāniem" kontrolieriem
+  Habits.Web/             tīmekļa lietotne (Blazor WebAssembly), API klients
   Habits.ConsoleApp/      domēna un testa datu pārbaude konsolē
 Habits.Mobile/            .NET MAUI lietotne (MVVM)
+tests/
+  Habits.Tests/           vienībtesti (xUnit) aplikācijas slānim
 database.sql              datubāzes struktūras SQL skripts (rezerves variants, sk. sadaļu "Datubāze")
 ```
 
-Visi projekti izmanto **.NET 9**.
+Projekti izmanto **.NET 9**; `Habits.Mobile` — **.NET 10**, jo .NET MAUI atbalsts .NET 9 versijai ir beidzies
+(.NET 10 projekts bez problēmām izmanto .NET 9 bibliotēkas).
 
 ### Atkarības
 
@@ -34,6 +39,7 @@ Habits.Api ──► Habits.Application ──► Habits.Domain
      └──► Habits.Infrastructure ──► Habits.Application
 
 Habits.Mobile ──► Habits.Shared (+ Habits.Domain bezsaistes režīmam)
+Habits.Web    ──► Habits.Shared (tikai DTO; nav piekļuves domēnam, infrastruktūrai vai datubāzei)
 Habits.ConsoleApp ──► Habits.Domain
 ```
 
@@ -42,7 +48,8 @@ Habits.ConsoleApp ──► Habits.Domain
 ### Viena pieprasījuma ceļš
 
 ```
-Lietotne:  View → ViewModel → IHabitService = ApiHabitService ──HTTP/JSON (Shared DTO)──►
+Mobilā:    View → ViewModel → IHabitService = ApiHabitService ──┐
+Tīmeklis:  Razor lapa → HabitsApiClient ─────────────────────────┴── HTTP/JSON (Shared DTO), X-User-Id ──►
 API:       HabitsController → HabitService → IHabitRepository = EfHabitRepository ──EF Core──► SQL Server
                                    │
                                    └── Habit (Domain): visi biznesa noteikumi
@@ -116,6 +123,14 @@ Kamēr nav autentifikācijas, lietotājs tiek noteikts pēc galvenes **`X-User-I
 | GET | `/api/habits/{id}/completions` | izpildes vēsture | 200 / 404 |
 | POST | `/api/habits/{id}/completions` | atzīmēt datumu kā izpildītu | 201 / 404 / 409 |
 | DELETE | `/api/habits/{id}/completions/{yyyy-MM-dd}` | noņemt izpildes ierakstu | 204 / 404 |
+
+### CORS
+
+Tīmekļa lietotne darbojas pārlūkā citā adresē (`http://localhost:5090`) nekā API
+(`http://localhost:5080`), tāpēc API tai skaidri atļauj pieprasījumus (CORS politika `WebApp`).
+Atļautās adreses ir `Habits.Api/appsettings.json` → `Cors:AllowedOrigins`; tiek atļauta tikai
+tīmekļa lietotnes adrese (nevis "visi"), visas metodes un galvenes (vajadzīgs `X-User-Id`).
+Mobilajai lietotnei CORS nav vajadzīgs — tas ir tikai pārlūku noteikums.
 
 ### Datumi un laika zonas
 
@@ -205,7 +220,7 @@ Datubāzes saturu var apskatīt: **Skats → SQL Server objektu pārlūks** →
 
 | Funkcija | Kur |
 |---|---|
-| Ieradumu saraksts, šodien izpildītie | `HabitsPage` — "Šodien izpildīti: X no Y", atzīmēšana katram ieradumam, reakcija uz peles kursoru un nospiešanu |
+| Ieradumu saraksts, šodien izpildītie | `HabitsPage` — "Šodien izpildīti: X no Y", atzīmēšana katram ieradumam, reakcija uz peles kursoru un nospiešanu, poga "↻ Atjaunot" |
 | Ieraduma izveide | "+ Jauns" → `HabitEditPage` |
 | Ieraduma detaļas un izpildes vēsture | nospiežot uz ieraduma → `HabitDetailPage` |
 | Labošana | "Labot" detaļu lapā |
@@ -234,18 +249,80 @@ Pārslēgšanās starp API un bezsaistes režīmu ir viena reģistrācija failā
 API adrese atrodas failā `Services/Api/ApiSettings.cs`
 (`http://localhost:5080/`, Android emulatoram: `http://10.0.2.2:5080/`).
 
+## Habits.Web
+
+Tīmekļa lietotne uz **Blazor WebAssembly**: C# kods darbojas pārlūkā un, tāpat kā mobilā
+lietotne, ir **API klients**. Projektam ir atsauce tikai uz `Habits.Shared` (DTO), tāpēc tas
+fiziski nevar piekļūt datubāzei, apejot API.
+
+Kāpēc Blazor WebAssembly:
+
+- tā pati arhitektūra kā mobilajai lietotnei — atsevišķs klients, kas strādā tikai caur API;
+- tas pats C# un tie paši koplietojamie DTO, bez JavaScript;
+- kods izpildās pārlūkā, tāpēc `DateTime.Now` ir **lietotāja** laiks — "šodiena" tiek
+  noteikta pareizi (sk. "Datumi un laika zonas").
+
+### Funkcijas
+
+| Funkcija | Kur |
+|---|---|
+| Ieradumu saraksts | `/` (`Pages/Home.razor`) |
+| Šodien izpildītie | `/` — "Šodien izpildīti: X no Y", progresa josla, "✓ Izpildīts" pie ieraduma |
+| Atzīmēt kā izpildītu | `/` — poga "Atzīmēt" (šodien); detaļu lapā — jebkurš datums |
+| Jauns ieradums | "+ Jauns ieradums" → `/habits/new` (`Pages/HabitEdit.razor`) |
+| Ieraduma detaļas un izpildes vēsture | klikšķis uz kartītes → `/habits/{id}` (`Pages/HabitDetail.razor`) |
+| Labošana | "Labot" → `/habits/{id}/edit` |
+| Arhivēšana / atjaunošana, dzēšana | pogas detaļu lapā (ar apstiprinājumu) |
+
+### Lietotāja pieredze
+
+| Prasība | Risinājums |
+|---|---|
+| Ielādes stāvoklis | `Components/LoadingIndicator` ("Ielādē…"), spinneris pogās "↻ Atjaunot" un "Saglabāt"; darbības laikā pogas ir bloķētas |
+| Kļūda, ja API nav pieejams | `HabitsApiClient` tīkla kļūdu pārvērš ziņojumā "Serveris nav sasniedzams…"; `Components/ErrorMessage` to parāda ar pogu "Mēģināt vēlreiz". API kļūdas (400/404/409) tiek rādītas ar servera ProblemDetails tekstu |
+| Apstiprinājums pēc darbības | `Components/Toast` + `Services/Notifier` — zaļš paziņojums ("Ieradums izveidots", "Izpildīts šodien: …"), saraksts/detaļas uzreiz tiek pārlādētas; arhivēšana un dzēšana prasa apstiprinājumu |
+| Navigācija | sānu izvēlne, "← Atpakaļ" iekšējās lapās, klikšķis uz kartītes |
+
+Formā tukšs vai pārāk garš nosaukums tiek pamanīts uzreiz pārlūkā (DataAnnotations), bet
+īstie noteikumi joprojām tiek pārbaudīti API/domēnā (piem., nedēļas grafiks bez dienām).
+
+### Struktūra
+
+- `Services/HabitsApiClient` — visi HTTP pieprasījumi uz API ar Shared DTO, galveni `X-User-Id`
+  un klienta datumu `today`; kļūdas → `ApiException` / `ApiUnavailableException`.
+- `Services/CurrentUser` — pagaidu lietotājs `demo-user-1` (tas pats, kas mobilajā lietotnē).
+- `Services/ScheduleText` — grafika teksts ("Katru dienu", "Nedēļā: Pr, Tr").
+- API adrese: `wwwroot/appsettings.json` → `ApiBaseUrl`.
+
+### Saistība ar mobilo lietotni
+
+Abas lietotnes izmanto **vienu un to pašu API** un to pašu lietotāju, tāpēc ieradums, kas
+izveidots mobilajā lietotnē, pēc pārlādes ("↻ Atjaunot") ir redzams tīmekļa lietotnē, un otrādi.
+
 ## Palaišana
 
 1. Risinājums → **Konfigurēt startēšanas projektus…** → *Vairāki startēšanas projekti*:
-   `Habits.Api` = Sākt (pirmais), `Habits.Mobile` = Sākt.
+   `Habits.Api` = Sākt (pirmais), `Habits.Web` = Sākt, `Habits.Mobile` = Sākt (pēc vajadzības).
 2. Projektam `Habits.Mobile` izvēlēties **Windows Machine** (vai Android emulatoru).
 3. **Atkļūdošana → Sākt bez atkļūdošanas** (Ctrl+F5).
 
+| Projekts | Adrese |
+|---|---|
+| `Habits.Api` | `http://localhost:5080` |
+| `Habits.Web` | `http://localhost:5090` (atveras pārlūkā) |
+
 Pirmajā palaišanā API izveido datubāzi (sk. sadaļu "Datubāze"), tāpēc palaišana aizņem dažas sekundes ilgāk.
-API klausās adresē `http://localhost:5080`. Ja lietotne atveras ātrāk, nekā API ir gatavs,
-pietiek pavilkt sarakstu uz leju, lai to atjaunotu.
+Ja lietotne atveras ātrāk, nekā API ir gatavs, pietiek nospiest "↻ Atjaunot".
+
+Katram projektam atveras sava konsole. **API apturēšana** (piem., lai pārbaudītu kļūdas
+paziņojumu): aizvērt konsoli ar `http://localhost:5080`. Konsole ar `5090` ir tīmekļa
+lietotnes serveris — to aizverot, pārlūks lapu vairs nevar ielādēt.
+API var palaist arī atsevišķi: `dotnet run --project src/Habits.Api` (apturēt ar Ctrl+C).
+
+**Testa datu atjaunošana:** apturēt API, dzēst datubāzi `HabitManager`
+(SQL Server objektu pārlūks → dzēst, atzīmējot "Aizvērt esošos savienojumus") un palaist API —
+datubāze tiek izveidota no jauna ar testa datiem.
+
+Vienībtesti: **Tests → Testu pārlūks → Palaist visus testus**.
 
 Tikai konsoles pārbaude: iestatīt `Habits.ConsoleApp` kā startēšanas projektu un palaist.
-
-Uzmanību!!!
-Var gadīties tā, ka palaižot jau gatavu projektu (MD4 versiju), lietotne izvadīs: "Nevar piekļūt serverim", tā nav katastrofiska problēma, vienkārši lietotne ielādējās ātrāk nekā pislēdzās pie servera, lai izlabot šo stāvokli var 2-3 reizes piespiēst pārslēdzēju - "Rādīt arhivētos", jo pagaidam pogu lapas atjaunošanak vel neesmu ieviesis.

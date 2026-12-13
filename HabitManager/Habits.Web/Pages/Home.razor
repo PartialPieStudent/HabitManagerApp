@@ -1,0 +1,147 @@
+﻿@page "/"
+@inject HabitsApiClient Api
+@inject Notifier Notifier
+@inject NavigationManager Navigation
+
+<PageTitle>Ieradumi</PageTitle>
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h1 class="h3 mb-0">Mani ieradumi</h1>
+    <div class="d-flex gap-2">
+        <button class="btn btn-outline-secondary" disabled="@_loading" @onclick="LoadAsync">
+            @if (_loading)
+            {
+                <span class="spinner-border spinner-border-sm me-1"></span>
+            }
+            ↻ Atjaunot
+        </button>
+        <a class="btn btn-primary" href="habits/new">+ Jauns ieradums</a>
+    </div>
+</div>
+
+@if (_loading && _habits is null)
+{
+    <LoadingIndicator />
+}
+else if (_loadError is not null)
+{
+    <ErrorMessage Message="@_loadError" OnRetry="LoadAsync" />
+}
+else if (_habits is not null)
+{
+    <ErrorMessage Message="@_actionError" />
+
+    <div class="card mb-3">
+        <div class="card-body">
+            <div class="d-flex justify-content-between mb-2">
+                <strong>Šodien izpildīti: @CompletedToday no @ActiveCount</strong>
+                <span class="text-secondary">@HabitsApiClient.Today.ToString("dd.MM.yyyy")</span>
+            </div>
+            <div class="progress" role="progressbar" aria-valuenow="@ProgressPercent" aria-valuemin="0" aria-valuemax="100">
+                <div class="progress-bar bg-success" style="width: @(ProgressPercent)%"></div>
+            </div>
+        </div>
+    </div>
+
+    <div class="form-check form-switch mb-3">
+        <input class="form-check-input" type="checkbox" id="showArchived"
+               @bind="_showArchived" @bind:after="LoadAsync" />
+        <label class="form-check-label" for="showArchived">Rādīt arhivētos</label>
+    </div>
+
+    @if (_habits.Count == 0)
+    {
+        <p class="text-secondary">Vēl nav neviena ieraduma. Izveidojiet pirmo!</p>
+    }
+
+    @foreach (var habit in _habits)
+    {
+        <div class="card habit-card mb-2 @(habit.IsActive ? "" : "opacity-75")" @onclick="() => Open(habit)">
+            <div class="card-body d-flex justify-content-between align-items-center gap-3">
+                <div>
+                    <div class="fw-semibold">@habit.Title</div>
+                    <div class="small text-secondary">@ScheduleText.Format(habit)</div>
+                    @if (!habit.IsActive)
+                    {
+                        <span class="badge text-bg-secondary mt-1">Arhivēts</span>
+                    }
+                </div>
+                <div class="d-flex align-items-center gap-2">
+                    @if (habit.IsActive)
+                    {
+                        <button class="btn btn-sm @(habit.IsCompletedToday ? "btn-success" : "btn-outline-success")"
+                                disabled="@(_busyId is not null)"
+                                @onclick="() => ToggleTodayAsync(habit)" @onclick:stopPropagation="true">
+                            @(habit.IsCompletedToday ? "✓ Izpildīts" : "Atzīmēt")
+                        </button>
+                    }
+                    <span class="text-secondary fs-4">›</span>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+@code {
+    private IReadOnlyList<HabitDto>? _habits;
+    private bool _loading;
+    private bool _showArchived;
+    private string? _loadError;
+    private string? _actionError;
+    private Guid? _busyId;
+
+    private int ActiveCount => _habits?.Count(h => h.IsActive) ?? 0;
+    private int CompletedToday => _habits?.Count(h => h.IsActive && h.IsCompletedToday) ?? 0;
+    private int ProgressPercent => ActiveCount == 0 ? 0 : CompletedToday * 100 / ActiveCount;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _loadError = null;
+        try
+        {
+            _habits = await Api.GetHabitsAsync(_showArchived);
+        }
+        catch (Exception ex) when (ex is ApiException or ApiUnavailableException)
+        {
+            _loadError = ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task ToggleTodayAsync(HabitDto habit)
+    {
+        _busyId = habit.Id;
+        _actionError = null;
+        try
+        {
+            if (habit.IsCompletedToday)
+            {
+                await Api.UnmarkCompletedAsync(habit.Id, HabitsApiClient.Today);
+                Notifier.Success($"Atzīme noņemta: {habit.Title}");
+            }
+            else
+            {
+                await Api.MarkCompletedAsync(habit.Id, HabitsApiClient.Today);
+                Notifier.Success($"Izpildīts šodien: {habit.Title}");
+            }
+
+            await LoadAsync();
+        }
+        catch (Exception ex) when (ex is ApiException or ApiUnavailableException)
+        {
+            _actionError = ex.Message;
+        }
+        finally
+        {
+            _busyId = null;
+        }
+    }
+
+    private void Open(HabitDto habit) => Navigation.NavigateTo($"habits/{habit.Id}");
+}

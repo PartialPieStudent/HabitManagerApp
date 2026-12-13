@@ -1,0 +1,200 @@
+﻿@page "/habits/{Id:guid}"
+@inject HabitsApiClient Api
+@inject Notifier Notifier
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+
+<PageTitle>@(_habit?.Title ?? "Ieradums")</PageTitle>
+
+<div class="d-flex justify-content-between align-items-center mb-2">
+    <a class="btn btn-link px-0" href="">← Atpakaļ uz sarakstu</a>
+    <button class="btn btn-sm btn-outline-secondary" disabled="@_loading" @onclick="LoadAsync">↻ Atjaunot</button>
+</div>
+
+@if (_loading && _habit is null)
+{
+    <LoadingIndicator />
+}
+else if (_loadError is not null)
+{
+    <ErrorMessage Message="@_loadError" OnRetry="LoadAsync" />
+}
+else if (_notFound)
+{
+    <div class="alert alert-warning">Ieradums nav atrasts. Iespējams, tas ir dzēsts.</div>
+}
+else if (_habit is not null)
+{
+    <ErrorMessage Message="@_actionError" />
+
+    <div class="card mb-3">
+        <div class="card-body">
+            <div class="d-flex justify-content-between align-items-start gap-2">
+                <h1 class="h3">@_habit.Title</h1>
+                <span class="badge @(_habit.IsActive ? "text-bg-success" : "text-bg-secondary")">
+                    @(_habit.IsActive ? "Aktīvs" : "Arhivēts")
+                </span>
+            </div>
+
+            @if (!string.IsNullOrWhiteSpace(_habit.Description))
+            {
+                <p>@_habit.Description</p>
+            }
+
+            <p class="mb-1">@ScheduleText.Format(_habit)</p>
+            <p class="mb-1">@(_habit.IsCompletedToday ? "✓ Šodien izpildīts" : "Šodien vēl nav izpildīts")</p>
+            <p class="small text-secondary mb-3">
+                Izveidots: @FormatMoment(_habit.CreatedAt) · Labots: @FormatMoment(_habit.UpdatedAt)
+            </p>
+
+            <div class="d-flex flex-wrap gap-2">
+                <a class="btn btn-outline-primary" href="habits/@Id/edit">Labot</a>
+                <button class="btn btn-outline-secondary" disabled="@_busy" @onclick="ToggleArchiveAsync">
+                    @(_habit.IsActive ? "Arhivēt" : "Atjaunot no arhīva")
+                </button>
+                <button class="btn btn-outline-danger" disabled="@_busy" @onclick="DeleteAsync">Dzēst</button>
+            </div>
+        </div>
+    </div>
+
+    @if (_habit.IsActive)
+    {
+        <div class="card mb-3">
+            <div class="card-body">
+                <h2 class="h5">Atzīmēt izpildi</h2>
+                <div class="d-flex gap-2" style="max-width: 22rem">
+                    <input type="date" class="form-control" @bind="_selectedDate"
+                           max="@HabitsApiClient.Today.ToString("yyyy-MM-dd")" />
+                    <button class="btn btn-success" disabled="@_busy" @onclick="MarkSelectedDateAsync">Atzīmēt</button>
+                </div>
+            </div>
+        </div>
+    }
+
+    <h2 class="h5">Izpildes vēsture</h2>
+    @if (_completions.Count == 0)
+    {
+        <p class="text-secondary">Vēl nav neviena ieraksta.</p>
+    }
+    else
+    {
+        <ul class="list-group">
+            @foreach (var completion in _completions)
+            {
+                <li class="list-group-item d-flex justify-content-between align-items-center">
+                    @completion.Date.ToString("dd.MM.yyyy")
+                    <button class="btn btn-sm btn-outline-danger" disabled="@_busy"
+                            @onclick="() => RemoveCompletionAsync(completion)">Noņemt</button>
+                </li>
+            }
+        </ul>
+    }
+}
+
+@code {
+    [Parameter] public Guid Id { get; set; }
+
+    private HabitDto? _habit;
+    private IReadOnlyList<HabitCompletionDto> _completions = Array.Empty<HabitCompletionDto>();
+    private DateOnly _selectedDate = HabitsApiClient.Today;
+    private bool _loading;
+    private bool _busy;
+    private bool _notFound;
+    private string? _loadError;
+    private string? _actionError;
+
+    protected override Task OnParametersSetAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _loadError = null;
+        try
+        {
+            _habit = await Api.GetHabitAsync(Id);
+            _notFound = _habit is null;
+            _completions = _habit is null
+                ? Array.Empty<HabitCompletionDto>()
+                : await Api.GetCompletionsAsync(Id);
+        }
+        catch (Exception ex) when (ex is ApiException or ApiUnavailableException)
+        {
+            _loadError = ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private Task MarkSelectedDateAsync() =>
+        RunAsync(() => Api.MarkCompletedAsync(Id, _selectedDate),
+                 $"Atzīmēts: {_selectedDate:dd.MM.yyyy}");
+
+    private Task RemoveCompletionAsync(HabitCompletionDto completion) =>
+        RunAsync(() => Api.UnmarkCompletedAsync(Id, completion.Date),
+                 $"Atzīme noņemta: {completion.Date:dd.MM.yyyy}");
+
+    private async Task ToggleArchiveAsync()
+    {
+        var archive = _habit!.IsActive;
+        var question = archive
+            ? "Arhivēt šo ieradumu? Arhivētu ieradumu nevarēs atzīmēt kā izpildītu."
+            : "Atjaunot ieradumu no arhīva?";
+
+        if (!await JS.InvokeAsync<bool>("confirm", question)) return;
+
+        await RunAsync(() => Api.SetArchivedAsync(Id, archive),
+                       archive ? "Ieradums arhivēts" : "Ieradums atjaunots");
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (!await JS.InvokeAsync<bool>("confirm", $"Dzēst ieradumu \"{_habit!.Title}\" un visu tā izpildes vēsturi?"))
+        {
+            return;
+        }
+
+        _busy = true;
+        _actionError = null;
+        try
+        {
+            await Api.DeleteAsync(Id);
+            Notifier.Success("Ieradums dzēsts");
+            Navigation.NavigateTo("");
+        }
+        catch (Exception ex) when (ex is ApiException or ApiUnavailableException)
+        {
+            _actionError = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    //Darbība -> rāda ka viss ir veiksmīgi -> pārlādējas / klūdas gadijumā rāda API paziņojumu
+    private async Task RunAsync(Func<Task> action, string successMessage)
+    {
+        _busy = true;
+        _actionError = null;
+        try
+        {
+            await action();
+            Notifier.Success(successMessage);
+            await LoadAsync();
+        }
+        catch (Exception ex) when (ex is ApiException or ApiUnavailableException)
+        {
+            _actionError = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    // ToLocaleTime() ir lietotāja laiks
+    private static string FormatMoment(DateTimeOffset moment) =>
+        moment.ToLocalTime().ToString("dd.MM.yyyy HH:mm");
+}

@@ -17,6 +17,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Habits.Application\Habits.Application.csproj" />
     <ProjectReference Include="..\src\Habits.Domain\Habits.Domain.csproj" />
+    <ProjectReference Include="..\src\Habits.Shared\Habits.Shared.csproj" />
   </ItemGroup>
 
   <ItemGroup>

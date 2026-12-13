@@ -1,0 +1,44 @@
+﻿@implements IDisposable
+@inject Notifier Notifier
+
+@if (Notifier.Message is not null)
+{
+    <div class="toast-message alert alert-success shadow" role="status">
+        ✓ @Notifier.Message
+    </div>
+}
+
+@code {
+    private CancellationTokenSource? _hideTimer;
+
+    protected override void OnInitialized() => Notifier.Changed += OnChanged;
+
+    private void OnChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            StateHasChanged();
+
+            _hideTimer?.Cancel();
+            if (Notifier.Message is null) return;
+
+            _hideTimer = new CancellationTokenSource();
+            try
+            {
+                await Task.Delay(3000, _hideTimer.Token);
+            }
+            catch (TaskCanceledException)
+            {
+                return; //jauns paziņojums aizvieto iepriekšējo
+            }
+
+            Notifier.Clear();
+        });
+    }
+
+    public void Dispose()
+    {
+        Notifier.Changed -= OnChanged;
+        _hideTimer?.Cancel();
+    }
+}

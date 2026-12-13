@@ -1,0 +1,183 @@
+﻿@page "/habits/new"
+@page "/habits/{Id:guid}/edit"
+@using System.ComponentModel.DataAnnotations
+@inject HabitsApiClient Api
+@inject CurrentUser CurrentUser
+@inject Notifier Notifier
+@inject NavigationManager Navigation
+
+<PageTitle>@PageTitleText</PageTitle>
+
+<a class="btn btn-link px-0 mb-2" href="@BackUrl">← Atpakaļ</a>
+<h1 class="h3 mb-3">@PageTitleText</h1>
+
+@if (_loading)
+{
+    <LoadingIndicator />
+}
+else if (_loadError is not null)
+{
+    <ErrorMessage Message="@_loadError" OnRetry="LoadAsync" />
+}
+else
+{
+    <ErrorMessage Message="@_saveError" />
+
+    <EditForm Model="_form" OnValidSubmit="SaveAsync" style="max-width: 36rem">
+        <DataAnnotationsValidator />
+
+        <div class="mb-3">
+            <label class="form-label" for="title">Nosaukums</label>
+            <InputText id="title" class="form-control" @bind-Value="_form.Title"
+                       placeholder="Piem., Izdzert 2 l ūdens" />
+            <ValidationMessage For="() => _form.Title" />
+        </div>
+
+        <div class="mb-3">
+            <label class="form-label" for="description">Apraksts</label>
+            <InputTextArea id="description" class="form-control" rows="3"
+                           @bind-Value="_form.Description" placeholder="Nav obligāts" />
+        </div>
+
+        <div class="form-check form-switch mb-2">
+            <InputCheckbox id="weekly" class="form-check-input" @bind-Value="_form.IsWeekly" />
+            <label class="form-check-label" for="weekly">Tikai noteiktās nedēļas dienās</label>
+        </div>
+
+        @if (_form.IsWeekly)
+        {
+            <div class="d-flex flex-wrap gap-3 mb-3">
+                @foreach (var day in _form.Days)
+                {
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="day-@day.Day" @bind="day.Selected" />
+                        <label class="form-check-label" for="day-@day.Day">@day.Name</label>
+                    </div>
+                }
+            </div>
+        }
+
+        <div class="d-flex gap-2 mt-3">
+            <button type="submit" class="btn btn-primary" disabled="@_saving">
+                @if (_saving)
+                {
+                    <span class="spinner-border spinner-border-sm me-1"></span>
+                }
+                Saglabāt
+            </button>
+            <a class="btn btn-outline-secondary" href="@BackUrl">Atcelt</a>
+        </div>
+    </EditForm>
+}
+
+@code {
+    [Parameter] public Guid? Id { get; set; }
+
+    private HabitForm _form = new();
+    private bool _isActive = true;
+    private bool _loading;
+    private bool _saving;
+    private string? _loadError;
+    private string? _saveError;
+
+    private bool IsNew => Id is null;
+    private string PageTitleText => IsNew ? "Jauns ieradums" : "Labot ieradumu";
+    private string BackUrl => IsNew ? "" : $"habits/{Id}";
+
+    protected override Task OnParametersSetAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _form = new HabitForm();
+        _isActive = true;
+        _loadError = null;
+
+        if (IsNew) return; // create mode: tukša forma
+
+        _loading = true;
+        try
+        {
+            var habit = await Api.GetHabitAsync(Id!.Value);
+            if (habit is null)
+            {
+                _loadError = "Ieradums nav atrasts.";
+                return;
+            }
+
+            _form.Title = habit.Title;
+            _form.Description = habit.Description;
+            _form.IsWeekly = habit.Frequency == RecurrenceFrequencyDto.Weekly;
+            foreach (var day in _form.Days)
+            {
+                day.Selected = habit.DaysOfWeek.Contains(day.Day);
+            }
+            _isActive = habit.IsActive;
+        }
+        catch (Exception ex) when (ex is ApiException or ApiUnavailableException)
+        {
+            _loadError = ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        _saving = true;
+        _saveError = null;
+        try
+        {
+            var frequency = _form.IsWeekly ? RecurrenceFrequencyDto.Weekly : RecurrenceFrequencyDto.Daily;
+            var days = _form.IsWeekly
+                ? _form.Days.Where(d => d.Selected).Select(d => d.Day).ToList()
+                : new List<DayOfWeek>();
+
+            HabitDto saved = IsNew
+                ? await Api.CreateAsync(new CreateHabitDto(CurrentUser.UserId, _form.Title, _form.Description, frequency, days))
+                : await Api.UpdateAsync(new UpdateHabitDto(Id!.Value, _form.Title, _form.Description, _isActive, frequency, days));
+
+            Notifier.Success(IsNew ? "Ieradums izveidots" : "Izmaiņas saglabātas");
+            Navigation.NavigateTo($"habits/{saved.Id}");
+        }
+        catch (Exception ex) when (ex is ApiException or ApiUnavailableException)
+        {
+            // e.g. "a weekly schedule needs at least one day" from the domain via the API
+            _saveError = ex.Message;
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    //Formas modele, mazas pārbaudes šeit, pārējās caur API
+    private sealed class HabitForm
+    {
+        [Required(ErrorMessage = "Nosaukums ir obligāts.")]
+        [StringLength(200, ErrorMessage = "Nosaukums nedrīkst būt garāks par 200 rakstzīmēm.")]
+        public string Title { get; set; } = string.Empty;
+
+        public string? Description { get; set; }
+
+        public bool IsWeekly { get; set; }
+
+        public List<DayChoice> Days { get; } = ScheduleText.Week.Select(d => new DayChoice(d)).ToList();
+    }
+
+    private sealed class DayChoice
+    {
+        public DayChoice(DayOfWeek day)
+        {
+            Day = day;
+            Name = ScheduleText.ShortName(day);
+        }
+
+        public DayOfWeek Day { get; }
+
+        public string Name { get; }
+
+        public bool Selected { get; set; }
+    }
+}

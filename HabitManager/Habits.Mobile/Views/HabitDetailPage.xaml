@@ -7,6 +7,10 @@
              x:DataType="vm:HabitDetailViewModel"
              Title="Ieradums">
 
+    <ContentPage.ToolbarItems>
+        <ToolbarItem Text="↻ Atjaunot" Command="{Binding LoadCommand}" />
+    </ContentPage.ToolbarItems>
+
     <ScrollView>
         <VerticalStackLayout Padding="16" Spacing="10">
 
